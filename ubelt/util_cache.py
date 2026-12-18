@@ -610,7 +610,23 @@ class Cacher:
             file_.write(cfgstr_ + '\n')
             file_.write(str(self.meta) + '\n')
 
-        self._backend_dump(data_fpath, data)
+        # Write the data to a temporary file in the cache directory and move
+        # it into place with an atomic replace. A concurrent reader, or a
+        # process that stops mid-write, then never observes a partially
+        # written cache file (see #163).
+        import uuid
+
+        tmp_name = '{}.tmp-{}'.format(
+            os.fspath(basename(os.fspath(data_fpath))), uuid.uuid4().hex
+        )
+        tmp_fpath = join(os.fspath(self.dpath), tmp_name)
+        try:
+            self._backend_dump(tmp_fpath, data)
+            os.replace(tmp_fpath, data_fpath)
+        except BaseException:
+            if exists(tmp_fpath):
+                os.remove(tmp_fpath)
+            raise
 
         if self.verbose > 3:
             sizestr = _byte_str(os.stat(data_fpath).st_size)
