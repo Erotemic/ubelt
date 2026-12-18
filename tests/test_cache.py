@@ -232,3 +232,44 @@ def test_cache_stamp_with_hash() -> None:
         # Disabling the hash check makes us rely on size / mtime, but is faster
         stamp._expire_checks['hash'] = False
         assert not stamp.expired()
+
+
+
+def test_cacher_save_is_atomic(tmp_path) -> None:
+    """
+    A save that stops part way through must not damage the existing cache.
+
+    The data file is written through a temporary file and moved into place, so
+    a reader never loads a half-written pickle and a failed save leaves the
+    previous cache intact (see #163).
+    """
+    import pickle
+
+    cacher = ub.Cacher('atomic_save', 'params', dpath=tmp_path, verbose=0)
+    cacher.save({'old': 1})
+    assert cacher.tryload() == {'old': 1}
+
+    class Boom(Exception):
+        pass
+
+    real_dump = pickle.dump
+
+    def broken_dump(obj, file, **kwargs):
+        file.write(b'a partial pickle')
+        raise Boom()
+
+    pickle.dump = broken_dump
+    try:
+        with pytest.raises(Boom):
+            cacher.save({'new': 2})
+    finally:
+        pickle.dump = real_dump
+
+    # The previous cache is still readable and nothing is left behind.
+    assert cacher.tryload() == {'old': 1}
+    leftovers = [p.name for p in tmp_path.iterdir() if '.tmp-' in p.name]
+    assert leftovers == []
+
+    # A normal save still lands at the expected path.
+    cacher.save({'new': 2})
+    assert cacher.tryload() == {'new': 2}
