@@ -14,8 +14,11 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import typing
+from contextlib import ExitStack
 from os.path import exists
+from types import TracebackType
 
 PathType = typing.TypeVar('PathType', bound=typing.Union[str, os.PathLike])
 
@@ -354,3 +357,138 @@ def delete(path: str | os.PathLike, verbose: bool | int = False) -> None:
                 import shutil
 
                 shutil.rmtree(path)
+
+
+class _atomic_write_path:
+    """
+    Context manager that yields a temporary path in the destination directory
+    and moves it over the destination on a successful exit.
+
+    If the block raises, the temporary file is removed and the destination is
+    left untouched. This guarantees atomic replacement, but not durability in
+    the event of a system crash. The `safer` library offers a related, more
+    featureful alternative if a dependency is acceptable.
+
+    Args:
+        fpath (str | os.PathLike): destination file path
+
+    Example:
+        >>> from ubelt.util_io import _atomic_write_path
+        >>> import ubelt as ub
+        >>> dpath = ub.Path.appdir('ubelt/tests/atomic_write').ensuredir()
+        >>> fpath = dpath / 'example.txt'
+        >>> fpath.write_text('original')
+        >>> with _atomic_write_path(fpath) as tmp_fpath:
+        ...     ub.Path(tmp_fpath).write_text('updated')
+        ...     assert fpath.read_text() == 'original'
+        >>> assert fpath.read_text() == 'updated'
+
+    Example:
+        >>> # An exception prevents the replacement and removes the temp file
+        >>> from ubelt.util_io import _atomic_write_path
+        >>> import ubelt as ub
+        >>> dpath = ub.Path.appdir('ubelt/tests/atomic_write').ensuredir()
+        >>> fpath = dpath / 'rollback.txt'
+        >>> fpath.write_text('original')
+        >>> try:
+        ...     with _atomic_write_path(fpath) as tmp_fpath:
+        ...         ub.Path(tmp_fpath).write_text('updated')
+        ...         raise RuntimeError
+        ... except RuntimeError:
+        ...     pass
+        >>> assert fpath.read_text() == 'original'
+        >>> assert not os.path.exists(tmp_fpath)
+    """
+
+    def __init__(self, fpath: str | os.PathLike) -> None:
+        self.fpath = os.path.abspath(os.fspath(fpath))
+        self.tmp_fpath: str | None = None
+
+    def __enter__(self) -> str:
+        dpath, fname = os.path.split(self.fpath)
+        stem, ext = os.path.splitext(fname)
+        fd, tmp_fpath = tempfile.mkstemp(
+            dir=dpath, prefix=stem + '.tmp-', suffix=ext
+        )
+        os.close(fd)
+        self.tmp_fpath = tmp_fpath
+        return tmp_fpath
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        if exc_type is None and self.tmp_fpath is not None:
+            os.replace(self.tmp_fpath, self.fpath)
+            self.tmp_fpath = None
+        self._cleanup()
+
+    def _cleanup(self) -> None:
+        if self.tmp_fpath is not None:
+            try:
+                os.unlink(self.tmp_fpath)
+            except FileNotFoundError:
+                pass
+            finally:
+                self.tmp_fpath = None
+
+
+class _atomic_write:
+    """
+    Context manager for writing a file atomically.
+
+    Similar to :func:`open`, but the destination is only replaced after the
+    file is written and closed successfully.
+
+    Args:
+        fpath (str | os.PathLike): destination file path
+        mode (str): file mode, one of 'w', 'wt' or 'wb'
+        **kwargs: extra arguments passed to :func:`open`
+
+    Example:
+        >>> from ubelt.util_io import _atomic_write
+        >>> import ubelt as ub
+        >>> dpath = ub.Path.appdir('ubelt/tests/atomic_write').ensuredir()
+        >>> fpath = dpath / 'text.txt'
+        >>> with _atomic_write(fpath, encoding='utf8') as file:
+        ...     file.write('hello world')
+        >>> assert fpath.read_text() == 'hello world'
+
+    Example:
+        >>> from ubelt.util_io import _atomic_write
+        >>> import ubelt as ub
+        >>> dpath = ub.Path.appdir('ubelt/tests/atomic_write').ensuredir()
+        >>> fpath = dpath / 'binary.dat'
+        >>> with _atomic_write(fpath, 'wb') as file:
+        ...     file.write(b'hello world')
+        >>> assert fpath.read_bytes() == b'hello world'
+    """
+
+    def __init__(
+        self, fpath: str | os.PathLike, mode: str = 'w', **kwargs: typing.Any
+    ) -> None:
+        if mode not in {'w', 'wt', 'wb'}:
+            raise ValueError('Invalid atomic write mode: {!r}'.format(mode))
+        self.fpath = fpath
+        self.mode = mode
+        self.kwargs = kwargs
+        self._stack = ExitStack()
+
+    def __enter__(self) -> typing.IO[typing.Any]:
+        with ExitStack() as stack:
+            tmp_fpath = stack.enter_context(_atomic_write_path(self.fpath))
+            file = stack.enter_context(
+                open(tmp_fpath, self.mode, **self.kwargs)
+            )
+            self._stack = stack.pop_all()
+        return file
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> bool | None:
+        return self._stack.__exit__(exc_type, exc_value, traceback)

@@ -610,7 +610,14 @@ class Cacher:
             file_.write(cfgstr_ + '\n')
             file_.write(str(self.meta) + '\n')
 
-        self._backend_dump(data_fpath, data)
+        # Write the data to a temporary file in the cache directory and move
+        # it into place with an atomic replace. A concurrent reader, or a
+        # process that stops mid-write, then never observes a partially
+        # written cache file (see #163).
+        from ubelt.util_io import _atomic_write_path
+
+        with _atomic_write_path(data_fpath) as tmp_fpath:
+            self._backend_dump(tmp_fpath, data)
 
         if self.verbose > 3:
             sizestr = _byte_str(os.stat(data_fpath).st_size)
