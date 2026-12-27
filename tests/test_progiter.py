@@ -334,6 +334,27 @@ def test_disabled() -> None:
     assert not prog.started
 
 
+def test_eta_window_one() -> None:
+    """Use only the latest interval when estimating the remaining time."""
+    timer = FakeTimer()
+    stream = StringIO()
+    prog = ProgIter(
+        range(3),
+        eta_window=1,
+        timer=timer,
+        stream=stream,
+        adjust=False,
+        time_thresh=0,
+    )
+    for item in prog:
+        timer.tic(item + 1)
+
+    output = stream.getvalue()
+    assert '1/3... rate=1.00 Hz, eta=0:00:02' in output
+    assert '2/3... rate=0.50 Hz, eta=0:00:02' in output
+    assert '3/3...' in output
+
+
 def test_eta_window_None() -> None:
     # nothing to check (that I can think of) run test for coverage
     prog = ProgIter(range(20), enabled=True, eta_window=None)  # type: ignore

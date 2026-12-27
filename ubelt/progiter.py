@@ -453,7 +453,8 @@ class ProgIter(_TQDMCompat, _BackwardsCompat, Iterable[T]):
                 starting index offset, default=0
 
             eta_window (int):
-                number of previous measurements to use in eta calculation, default=64
+                Number of measurements used to estimate the ETA, default=64.
+                A window of 1 uses the most recent interval.
 
             clearline (bool):
                 if True messages are printed on the same line otherwise each new
@@ -752,15 +753,11 @@ class ProgIter(_TQDMCompat, _BackwardsCompat, Iterable[T]):
         # Last time measures were updated
         self._curr_measurement = Measurement(self._iter_idx, self._start_time)
 
-        # use last few times to compute a more stable average rate
-        if self.eta_window is not None:
-            self._measurements = collections.deque(
-                [self._curr_measurement], maxlen=self.eta_window
-            )
-        else:
-            self._measurements = collections.deque(
-                [self._curr_measurement], maxlen=2
-            )
+        # Even a single interval needs both its start and end measurements.
+        window = 2 if self.eta_window in (None, 1) else self.eta_window
+        self._measurements = collections.deque(
+            [self._curr_measurement], maxlen=window
+        )
 
         # self._cursor_at_newline = True
         self._cursor_at_newline = not self.clearline
